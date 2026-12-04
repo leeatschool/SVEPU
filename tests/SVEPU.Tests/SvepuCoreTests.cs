@@ -220,6 +220,74 @@ public sealed class SvepuCoreTests
     }
 
     [Fact]
+    public void IconInjector_RelocatesDotNetSingleFileBundleManifestOffsets()
+    {
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true);
+
+        // Write dummy prefix before bundle manifest
+        bw.Write(new byte[1024]);
+        long headerOffset = ms.Position;
+
+        // Write a .NET 6/8 (majorVersion = 6) bundle manifest
+        bw.Write((uint)6); // majorVersion
+        bw.Write((uint)0); // minorVersion
+        bw.Write(2);       // fileCount
+        bw.Write("TestBundleId");
+        bw.Write((long)512);  // depsJsonOffset
+        bw.Write((long)100);  // depsJsonSize
+        bw.Write((long)0);    // runtimeConfigJsonOffset (optional, 0 stays 0)
+        bw.Write((long)0);    // runtimeConfigJsonSize
+        bw.Write((ulong)1);   // flags
+
+        // Entry 1
+        bw.Write((long)600);  // offset
+        bw.Write((long)200);  // size
+        bw.Write((long)0);    // compressedSize
+        bw.Write((byte)1);    // type
+        bw.Write("SVEPU.Installer.dll");
+
+        // Entry 2
+        bw.Write((long)800);  // offset
+        bw.Write((long)150);  // size
+        bw.Write((long)120);  // compressedSize
+        bw.Write((byte)2);    // type
+        bw.Write("av_libglesv2.dll");
+
+        // Pad stream to simulate shifted file length
+        bw.Write(new byte[8192]);
+        bw.Flush();
+
+        const long delta = 4096;
+        bool ok = IconInjectorService.TryRelocateBundleManifest(ms, headerOffset, delta, oldMinOffset: 512, oldMaxOffset: 2048);
+        Assert.True(ok);
+
+        ms.Position = headerOffset;
+        using var br = new BinaryReader(ms, System.Text.Encoding.UTF8, leaveOpen: true);
+        Assert.Equal(6u, br.ReadUInt32());
+        Assert.Equal(0u, br.ReadUInt32());
+        Assert.Equal(2, br.ReadInt32());
+        Assert.Equal("TestBundleId", br.ReadString());
+        Assert.Equal(512 + delta, br.ReadInt64());
+        Assert.Equal(100L, br.ReadInt64());
+        Assert.Equal(0L, br.ReadInt64());
+        Assert.Equal(0L, br.ReadInt64());
+        Assert.Equal(1UL, br.ReadUInt64());
+
+        Assert.Equal(600 + delta, br.ReadInt64());
+        Assert.Equal(200L, br.ReadInt64());
+        Assert.Equal(0L, br.ReadInt64());
+        Assert.Equal((byte)1, br.ReadByte());
+        Assert.Equal("SVEPU.Installer.dll", br.ReadString());
+
+        Assert.Equal(800 + delta, br.ReadInt64());
+        Assert.Equal(150L, br.ReadInt64());
+        Assert.Equal(120L, br.ReadInt64());
+        Assert.Equal((byte)2, br.ReadByte());
+        Assert.Equal("av_libglesv2.dll", br.ReadString());
+    }
+
+    [Fact]
     public async Task AppSetupService_InstallsAndUninstallsPayloadCleanly()
     {
         string tempInstallDir = Path.Combine(Path.GetTempPath(), "SVEPU_SetupTest_" + Guid.NewGuid().ToString("N"));
